@@ -1,0 +1,37 @@
+<project xmlns="http://maven.apache.org/POM/4.0.0" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
+  <modelVersion>4.0.0</modelVersion>
+  <parent>
+    <groupId>io.jvmscope</groupId>
+    <artifactId>jvmscope-agent</artifactId>
+    <version>0.1.0-SNAPSHOT</version>
+  </parent>
+  <artifactId>agent-bundle</artifactId>
+  <dependencies>
+    <dependency><groupId>io.jvmscope</groupId><artifactId>agent-core</artifactId><version>${project.version}</version></dependency>
+    <dependency><groupId>io.jvmscope</groupId><artifactId>plugin-servlet</artifactId><version>${project.version}</version></dependency>
+    <dependency><groupId>io.jvmscope</groupId><artifactId>plugin-jdbc</artifactId><version>${project.version}</version></dependency>
+  </dependencies>
+  <build><plugins>
+  <plugin>
+    <groupId>org.apache.maven.plugins</groupId><artifactId>maven-jar-plugin</artifactId><version>3.4.2</version>
+    <configuration><forceCreation>true</forceCreation></configuration>
+  </plugin>
+  <plugin>
+    <groupId>org.apache.maven.plugins</groupId><artifactId>maven-shade-plugin</artifactId><version>3.6.2</version>
+    <executions><execution><phase>package</phase><goals><goal>shade</goal></goals></execution></executions>
+    <configuration>
+      <createDependencyReducedPom>false</createDependencyReducedPom>
+      <filters><filter><artifact>*:*</artifact><excludes>
+        <exclude>META-INF/*.SF</exclude><exclude>META-INF/*.RSA</exclude><exclude>META-INF/*.DSA</exclude>
+        <exclude>module-info.class</exclude><exclude>META-INF/versions/*/module-info.class</exclude>
+      </excludes></filter></filters>
+      <relocations>
+        <relocation><pattern>net.bytebuddy</pattern><shadedPattern>io.jvmscope.shaded.net.bytebuddy</shadedPattern></relocation>
+        <relocation><pattern>io.grpc</pattern><shadedPattern>io.jvmscope.shaded.io.grpc</shadedPattern><excludes><exclude>io.grpc.netty.shaded.**</exclude></excludes></relocation>
+        <relocation><pattern>com.google.protobuf</pattern><shadedPattern>io.jvmscope.shaded.com.google.protobuf</shadedPattern></relocation>
+        <relocation><pattern>com.google.common</pattern><shadedPattern>io.jvmscope.shaded.com.google.common</shadedPattern></relocation>
+      </relocations>
+      <transformers><transformer implementation="org.apache.maven.plugins.shade.resource.ServicesResourceTransformer"/></transformers>
+    </configuration>
+  </plugin></plugins></build>
+</project>

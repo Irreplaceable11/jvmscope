@@ -1,0 +1,145 @@
+syntax = "proto3";
+package jvmscope.v1;
+
+option java_package = "io.jvmscope.proto.v1";
+option java_multiple_files = true;
+
+service AgentService {
+  // 启动后调用:上报实例信息,获取初始配置。token 通过 metadata 传递
+  rpc Register(RegisterRequest) returns (RegisterResponse);
+  // 周期上报;无数据时也发送(充当心跳)。响应可携带新配置
+  rpc Report(ReportBatch) returns (ReportAck);
+}
+
+message Instance {
+  string app_name      = 1;   // 仅展示;服务端以 token 映射的应用为准
+  string instance_id   = 2;
+  string host          = 3;
+  int32  pid           = 4;
+  string jvm_version   = 5;
+  string jvm_vendor    = 6;
+  string agent_version = 7;
+  repeated string jvm_args = 8;
+  int64  start_time_ms = 9;
+}
+
+message RegisterRequest  { Instance instance = 1; }
+message RegisterResponse { bool accepted = 1; AgentConfig config = 2; string message = 3; }
+
+enum SqlMode {
+  SQL_MODE_TEMPLATE = 0;      // 占位符模板
+  SQL_MODE_REAL     = 1;      // 参数已拼接
+}
+
+message AgentConfig {
+  uint64 version               = 1;   // 单调递增
+  bool   enabled               = 2;
+  uint32 report_interval_sec   = 3;
+  double request_sample_rate   = 4;
+  uint32 slow_threshold_ms     = 5;
+  SqlMode sql_mode             = 6;
+  uint32 max_sql_len           = 7;
+  uint32 max_sql_per_request   = 8;
+  bool   capture_body          = 9;
+  uint32 max_body_bytes        = 10;
+  repeated string masked_keys    = 11;
+  repeated string exclude_paths  = 12;
+  uint32 max_endpoints         = 13;
+  bool capture_orphan_sql      = 14;   // retain slow executions outside an HTTP request
+}
+
+message ReportBatch {
+  string instance_id           = 1;
+  uint64 seq                   = 2;
+  int64  window_start_ms       = 3;
+  int64  window_end_ms         = 4;
+  JvmMetrics jvm               = 5;
+  repeated EndpointStat endpoints = 6;
+  repeated RequestRecord requests = 7;
+  uint32 dropped_requests      = 8;   // 采样上限丢弃数
+  uint32 dropped_by_queue      = 9;   // 队列满丢弃数
+  uint64 applied_config_version = 10;
+  repeated SqlRecord orphan_sqls = 11;
+}
+
+message ReportAck {
+  bool   accepted       = 1;
+  int64  server_time_ms = 2;
+  AgentConfig config    = 3;          // 仅当配置版本高于 applied_config_version 时携带
+}
+
+message EndpointStat {
+  string http_method        = 1;
+  string route              = 2;
+  uint64 count              = 3;
+  uint64 error_count        = 4;
+  uint64 client_error_count = 5;
+  double sum_ms             = 6;
+  double min_ms             = 7;
+  double max_ms             = 8;
+  repeated uint32 buckets   = 9;      // 13 个桶,与固定边界一一对应
+}
+
+message RequestRecord {
+  uint64 trace_id        = 1;
+  int64  start_time_ms   = 2;
+  double duration_ms     = 3;
+  string http_method     = 4;
+  string uri             = 5;
+  string route           = 6;
+  int32  status          = 7;
+  string client_ip       = 8;
+  string thread_name     = 9;
+  map<string, string> query_params = 10;
+  map<string, string> form_params  = 11;
+  map<string, string> path_params  = 12;
+  string body            = 13;
+  bool   body_truncated  = 14;
+  string error           = 15;
+  repeated SqlRecord sqls = 16;
+  uint32 sql_overflow    = 17;
+}
+
+message SqlRecord {
+  string db_type         = 1;         // mysql / postgresql / ...
+  string db_target       = 2;         // host:port/dbname
+  string sql             = 3;         // 按 sql_mode:模板或真实 SQL
+  string sql_template    = 4;         // 始终为模板
+  double offset_ms       = 5;
+  double duration_ms     = 6;
+  int64  affected_rows   = 7;         // -1 不适用
+  uint32 batch_size      = 8;
+  string error           = 9;
+}
+
+message JvmMetrics {
+  int64 timestamp_ms     = 1;
+  MemoryUsage heap       = 2;
+  MemoryUsage non_heap   = 3;
+  repeated MemoryPool pools = 4;
+  repeated GcStat gcs    = 5;
+  ThreadStat threads     = 6;
+  ClassLoadStat classes  = 7;
+  CpuStat cpu            = 8;
+  repeated BufferPool buffer_pools = 9;
+  int64 uptime_ms        = 10;
+  int64 open_fds         = 11;        // -1 不支持
+  int64 max_fds          = 12;
+}
+
+message MemoryUsage { int64 init = 1; int64 used = 2; int64 committed = 3; int64 max = 4; }
+message MemoryPool  { string name = 1; string type = 2; MemoryUsage usage = 3; MemoryUsage peak = 4; }
+message GcStat      { string name = 1; uint64 collection_count = 2; uint64 collection_time_ms = 3; }
+message ThreadStat  {
+  uint32 live = 1; uint32 daemon = 2; uint32 peak = 3; uint64 total_started = 4;
+  uint32 runnable = 5; uint32 blocked = 6; uint32 waiting = 7; uint32 timed_waiting = 8;
+  uint32 deadlocked = 9;
+}
+message ClassLoadStat { uint32 loaded = 1; uint64 total_loaded = 2; uint64 unloaded = 3; }
+message CpuStat {
+  double process_load = 1;            // 0~1,-1 不支持
+  double system_load  = 2;
+  double load_average = 3;
+  uint32 available_processors = 4;
+}
+message BufferPool { string name = 1; uint64 count = 2; uint64 used = 3; uint64 capacity = 4; }

@@ -1,0 +1,50 @@
+<project xmlns="http://maven.apache.org/POM/4.0.0" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
+  <modelVersion>4.0.0</modelVersion>
+  <parent>
+    <groupId>io.jvmscope</groupId><artifactId>jvmscope-parent</artifactId><version>0.1.0-SNAPSHOT</version>
+  </parent>
+  <artifactId>jvmscope-server</artifactId>
+  <properties>
+    <maven.compiler.release>25</maven.compiler.release>
+    <spring-boot.version>4.0.6</spring-boot.version>
+  </properties>
+  <dependencyManagement><dependencies>
+    <dependency><groupId>io.grpc</groupId><artifactId>grpc-bom</artifactId><version>${grpc.version}</version><type>pom</type><scope>import</scope></dependency>
+    <dependency><groupId>com.google.protobuf</groupId><artifactId>protobuf-bom</artifactId><version>${protobuf.version}</version><type>pom</type><scope>import</scope></dependency>
+    <dependency><groupId>org.springframework.boot</groupId><artifactId>spring-boot-dependencies</artifactId><version>${spring-boot.version}</version><type>pom</type><scope>import</scope></dependency>
+  </dependencies></dependencyManagement>
+  <dependencies>
+    <dependency><groupId>io.jvmscope</groupId><artifactId>jvmscope-proto</artifactId><version>${project.version}</version></dependency>
+    <dependency><groupId>io.grpc</groupId><artifactId>grpc-netty-shaded</artifactId></dependency>
+    <dependency><groupId>org.springframework.boot</groupId><artifactId>spring-boot-starter-webmvc</artifactId></dependency>
+    <dependency><groupId>org.xerial</groupId><artifactId>sqlite-jdbc</artifactId><version>3.53.4.0</version></dependency>
+    <dependency><groupId>org.junit.jupiter</groupId><artifactId>junit-jupiter</artifactId><scope>test</scope></dependency>
+  </dependencies>
+  <build><plugins>
+    <plugin>
+      <groupId>com.github.eirslett</groupId><artifactId>frontend-maven-plugin</artifactId><version>1.15.1</version>
+      <configuration>
+        <workingDirectory>${project.basedir}/../jvmscope-ui</workingDirectory>
+        <installDirectory>${project.build.directory}/frontend</installDirectory>
+        <nodeVersion>v24.10.0</nodeVersion>
+      </configuration>
+      <executions>
+        <execution><id>install-node</id><phase>prepare-package</phase><goals><goal>install-node-and-npm</goal></goals></execution>
+        <execution><id>install-ui</id><phase>prepare-package</phase><goals><goal>npm</goal></goals><configuration><arguments>ci --no-audit --no-fund</arguments></configuration></execution>
+        <execution><id>build-ui</id><phase>prepare-package</phase><goals><goal>npm</goal></goals><configuration><arguments>run build</arguments></configuration></execution>
+      </executions>
+    </plugin>
+    <plugin>
+      <artifactId>maven-resources-plugin</artifactId><version>3.3.1</version>
+      <executions><execution><id>embed-ui</id><phase>prepare-package</phase><goals><goal>copy-resources</goal></goals>
+        <configuration><outputDirectory>${project.build.outputDirectory}/static</outputDirectory>
+          <resources><resource><directory>${project.basedir}/../jvmscope-ui/dist</directory></resource></resources>
+        </configuration>
+      </execution></executions>
+    </plugin>
+    <plugin><groupId>org.springframework.boot</groupId><artifactId>spring-boot-maven-plugin</artifactId><version>${spring-boot.version}</version>
+      <executions><execution><goals><goal>repackage</goal></goals></execution></executions>
+    </plugin>
+  </plugins></build>
+</project>
