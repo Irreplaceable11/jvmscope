@@ -2,6 +2,8 @@ package io.jvmscope.server;
 
 import io.jvmscope.proto.v1.RequestRecord;
 import io.jvmscope.proto.v1.SqlRecord;
+import io.jvmscope.proto.v1.MethodCall;
+import io.jvmscope.proto.v1.MethodTrace;
 import com.fasterxml.jackson.annotation.JsonUnwrapped;
 import java.sql.Connection;
 import java.sql.ResultSet;
@@ -29,15 +31,24 @@ final class TraceQuery {
         Sql(SqlRecord s) { this(s.getDbType(), s.getDbTarget(), s.getSql(), s.getSqlTemplate(), s.getOffsetMs(),
                 s.getDurationMs(), s.getAffectedRows(), s.getBatchSize(), s.getError()); }
     }
+    record Call(int parentId, String method, String descriptor, double offsetMs, double durationMs,
+                boolean failed, boolean incomplete) {
+        Call(MethodCall c) { this(c.getParentId(), c.getMethod(), c.getJvmDescriptor(), c.getOffsetMs(),
+                c.getDurationMs(), c.getFailed(), c.getIncomplete()); }
+    }
+    record Calls(List<Call> calls, boolean truncated) {
+        Calls(MethodTrace trace) { this(trace.getCallsList().stream().map(Call::new).toList(), trace.getTruncated()); }
+    }
     record Detail(String instanceId, String traceId, long startTimeMs, double durationMs, String httpMethod,
                   String uri, String route, int status, String clientIp, String threadName,
                   Map<String,String> queryParams, Map<String,String> formParams, Map<String,String> pathParams,
-                  String body, boolean bodyTruncated, String error, List<Sql> sqls, int sqlOverflow) {
+                  String body, boolean bodyTruncated, String error, List<Sql> sqls, int sqlOverflow, Calls methodTrace) {
         Detail(String instance, RequestRecord r) {
             this(instance, Long.toUnsignedString(r.getTraceId()), r.getStartTimeMs(), r.getDurationMs(),
                     r.getHttpMethod(), r.getUri(), r.getRoute(), r.getStatus(), r.getClientIp(), r.getThreadName(),
                     r.getQueryParamsMap(), r.getFormParamsMap(), r.getPathParamsMap(), r.getBody(), r.getBodyTruncated(),
-                    r.getError(), r.getSqlsList().stream().map(Sql::new).toList(), r.getSqlOverflow());
+                    r.getError(), r.getSqlsList().stream().map(Sql::new).toList(), r.getSqlOverflow(),
+                    r.hasMethodTrace() ? new Calls(r.getMethodTrace()) : null);
         }
     }
 

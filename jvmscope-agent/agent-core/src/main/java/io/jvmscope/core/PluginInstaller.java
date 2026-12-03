@@ -2,6 +2,7 @@ package io.jvmscope.core;
 
 import io.jvmscope.core.plugin.InstrumentationPoint;
 import io.jvmscope.core.plugin.Plugin;
+import io.jvmscope.core.plugin.PropagationPlugin;
 import java.lang.instrument.ClassFileTransformer;
 import java.lang.instrument.Instrumentation;
 import java.lang.instrument.UnmodifiableClassException;
@@ -36,8 +37,14 @@ final class PluginInstaller {
 
     void add(Plugin plugin) {
         Binding binding = new Binding(plugin);
+        if (!attached && binding.retransform && !instrumentation.isRetransformClassesSupported()) {
+            disable.accept(binding.id);
+            System.err.println("[jvmscope] Disabled " + binding.id + ": JVM does not support retransformation");
+            return;
+        }
         AgentBuilder builder = new AgentBuilder.Default().disableClassFormatChanges().with(binding);
-        if (attached) builder = builder.with(AgentBuilder.RedefinitionStrategy.RETRANSFORMATION);
+        if (plugin instanceof PropagationPlugin) builder = builder.ignore(net.bytebuddy.matcher.ElementMatchers.none());
+        if (binding.retransform) builder = builder.with(AgentBuilder.RedefinitionStrategy.RETRANSFORMATION);
         builder = builder.type((type, loader, module, previous, domain) ->
                 !aborted && !binding.disabled && binding.points.containsKey(type.getName()))
                 .transform((type, description, loader, module, domain) -> {
@@ -52,13 +59,13 @@ final class PluginInstaller {
                 });
         // Register before enumerating. Explicit retransformation exposes JVM failures and skipped classes.
         binding.transformer = builder.makeRaw();
-        instrumentation.addTransformer(binding.transformer, attached);
+        instrumentation.addTransformer(binding.transformer, binding.retransform);
         bindings.add(binding);
-        names.addAll(binding.points.keySet());
+        if (binding.retransform) names.addAll(binding.points.keySet());
     }
 
     void activate(Runnable publish) {
-        if (attached) retransformLoaded();
+        if (!names.isEmpty()) retransformLoaded();
         synchronized (this) {
             while (transforming != 0 && failure == null) {
                 try { wait(); }
@@ -82,24 +89,33 @@ final class PluginInstaller {
             for (Class<?> type : instrumentation.getAllLoadedClasses()) {
                 if (!names.contains(type.getName()) || !checked.add(type)) continue;
                 synchronized (this) { checkFailure(); }
-                String target = identify(type.getName(), type.getClassLoader());
-                if (!instrumentation.isModifiableClass(type))
-                    throw new IllegalStateException("Unmodifiable target " + target);
-                try { instrumentation.retransformClasses(type); }
-                catch (UnmodifiableClassException | RuntimeException | LinkageError e) {
-                    throw new IllegalStateException("JVM could not retransform " + target, e);
-                }
-                synchronized (this) {
-                    checkFailure();
+                try { retransform(type); }
+                catch (IllegalStateException failure) {
+                    if (attached) throw failure;
                     for (Binding binding : bindings) {
-                        if (binding.points.containsKey(type.getName()) && !binding.wove(type)) {
-                            throw new IllegalStateException(binding.id + " did not transform " + target);
-                        }
+                        if (binding.retransform) binding.onError(type.getName(), type.getClassLoader(), null, true, failure);
                     }
                 }
                 found = true;
             }
         } while (found);
+    }
+
+    private void retransform(Class<?> type) {
+        String target = identify(type.getName(), type.getClassLoader());
+        if (!instrumentation.isModifiableClass(type))
+            throw new IllegalStateException("Unmodifiable target " + target);
+        try { instrumentation.retransformClasses(type); }
+        catch (UnmodifiableClassException | RuntimeException | LinkageError e) {
+            throw new IllegalStateException("JVM could not retransform " + target, e);
+        }
+        synchronized (this) {
+            checkFailure();
+            for (Binding binding : bindings) {
+                if (binding.retransform && !binding.disabled && binding.points.containsKey(type.getName()) && !binding.wove(type))
+                    throw new IllegalStateException(binding.id + " did not transform " + target);
+            }
+        }
     }
 
     private void checkFailure() { if (failure != null) throw failure; }
@@ -124,10 +140,10 @@ final class PluginInstaller {
             }
         }
         try {
-            if (attached) {
+            if (!names.isEmpty()) {
                 for (Class<?> type : instrumentation.getAllLoadedClasses()) {
                     boolean woven;
-                    synchronized (this) { woven = bindings.stream().anyMatch(binding -> binding.wove(type)); }
+                    synchronized (this) { woven = bindings.stream().anyMatch(binding -> binding.retransform && binding.wove(type)); }
                     if (woven) {
                         try { instrumentation.retransformClasses(type); }
                         catch (Throwable e) { cause.addSuppressed(e); }
@@ -147,6 +163,7 @@ final class PluginInstaller {
 
     private final class Binding extends AgentBuilder.Listener.Adapter {
         final String id;
+        final boolean retransform;
         final Map<String, List<InstrumentationPoint>> points = new HashMap<>();
         final Map<ClassLoader, Set<String>> woven = new IdentityHashMap<>();
         ClassFileTransformer transformer;
@@ -154,6 +171,7 @@ final class PluginInstaller {
 
         Binding(Plugin plugin) {
             id = plugin.id();
+            retransform = attached || plugin instanceof PropagationPlugin;
             for (InstrumentationPoint point : plugin.points())
                 points.computeIfAbsent(point.className, unused -> new ArrayList<>()).add(point);
         }

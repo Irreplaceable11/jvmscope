@@ -2,6 +2,7 @@ package io.jvmscope.core;
 
 import io.jvmscope.core.plugin.InstrumentationPoint;
 import io.jvmscope.core.plugin.Plugin;
+import io.jvmscope.core.plugin.PropagationPlugin;
 import java.lang.instrument.ClassFileTransformer;
 import java.lang.instrument.Instrumentation;
 import java.lang.instrument.UnmodifiableClassException;
@@ -125,6 +126,21 @@ public class PluginInstallerTest {
         assertEquals(2,vm.result(vm.first));
         assertEquals(2,vm.result(vm.second));
         assertEquals(1,vm.transformers.size());
+    }
+
+    @Test public void premainDisablesOnlyPropagationIfLoadedTargetCannotBeWoven() {
+        VM vm = new VM();
+        vm.unmodifiable = vm.first;
+        List<String> disabled = new ArrayList<>();
+        PluginInstaller installer = new PluginInstaller(vm.api, false, disabled::add);
+        installer.add(new PropagationPlugin() {
+            public String id() { return "tasks"; }
+            public List<InstrumentationPoint> points() { return plugin(Hooks.class).points(); }
+        });
+        AtomicBoolean published = new AtomicBoolean();
+        installer.activate(() -> published.set(true));
+        assertTrue(published.get());
+        assertEquals(Collections.singletonList("tasks"), disabled);
     }
 
     @Test public void abortsForUnmodifiableMissedAndJvmRejectedTargetsThenCanRetry() throws Exception {

@@ -12,20 +12,21 @@ import statistics
 import tempfile
 import time
 from urllib.request import Request, urlopen
+from hashlib import sha256
 from attach_smoke import free_ports
 from smoke import AGENT, ROOT, SERVER, start, wait_for
 
 
-def load(port, count, clients):
+def load(port, count, clients, path="/probe", expected=b"ok"):
     def worker(amount):
         conn = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
         times = []
         try:
             for _ in range(amount):
                 began = time.perf_counter_ns()
-                conn.request("GET", "/probe")
+                conn.request("GET", path)
                 reply = conn.getresponse()
-                if reply.status != 200 or reply.read() != b"ok":
+                if reply.status != 200 or reply.read() != expected:
                     raise AssertionError("unexpected Servlet response")
                 times.append((time.perf_counter_ns() - began) / 1e6)
             return times
@@ -38,7 +39,8 @@ def load(port, count, clients):
             [count // clients + (i < count % clients) for i in range(clients)]) for t in row)
     return {"rps": round(count / (time.perf_counter() - began), 1),
             "p50_ms": round(statistics.median(samples), 3),
-            "p95_ms": round(samples[math.ceil(len(samples) * .95) - 1], 3)}
+            "p95_ms": round(samples[math.ceil(len(samples) * .95) - 1], 3),
+            "p99_ms": round(samples[math.ceil(len(samples) * .99) - 1], 3)}
 
 
 def main():
@@ -56,7 +58,7 @@ def main():
     env = {k: v for k, v in os.environ.items() if not k.startswith("JVMSCOPE_")}
     with tempfile.TemporaryDirectory(prefix="jvmscope-load-") as directory, ExitStack() as stack:
         temp = Path(directory)
-        server = start(stack, temp / "server.log", dict(env, JVMSCOPE_TOKEN=token,
+        server = start(stack, temp / "server.log", dict(env, JVMSCOPE_APPS_DEMO=sha256(token.encode()).hexdigest(),
             JVMSCOPE_ADMIN_TOKEN=admin, JVMSCOPE_DATA_DIR=directory, JVMSCOPE_GRPC_PORT=str(grpc)),
             "--enable-native-access=ALL-UNNAMED", "-jar", str(SERVER), f"--server.port={http}",
             "--server.address=127.0.0.1", "--jvmscope.report-interval-sec=1")

@@ -8,12 +8,14 @@ import java.nio.file.Path;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.security.SecureRandom;
+import java.security.GeneralSecurityException;
+import javax.crypto.Mac;
+import javax.crypto.spec.SecretKeySpec;
 import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.Base64;
-import java.util.HashMap;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Locale;
@@ -27,7 +29,7 @@ import org.springframework.web.server.ResponseStatusException;
 final class AppRegistry implements AutoCloseable {
     record Credential(String id, String token) {}
     record Summary(String id, long instanceCount, long onlineCount, long createdAt) {}
-    private record Registered(String id, String digest, long createdAt, AppStore store) {}
+    private record Registered(String id, String digest, String nonce, long createdAt, AppStore store) {}
 
     private static final SecureRandom RANDOM = new SecureRandom();
     private final Map<String, Registered> apps = new ConcurrentHashMap<>();
@@ -36,6 +38,8 @@ final class AppRegistry implements AutoCloseable {
     private final Path directory;
     private final Connection catalog;
     private final byte[] adminHash;
+    private final byte[] passwordHash;
+    private final SecretKeySpec setupKey;
 
     AppRegistry(Settings settings) throws IOException, SQLException {
         this.settings = settings;
@@ -44,6 +48,9 @@ final class AppRegistry implements AutoCloseable {
             throw new IllegalArgumentException("Invalid queue capacity or report interval");
         }
         adminHash = settings.adminToken().isBlank() ? null : hash(settings.adminToken());
+        passwordHash = settings.adminPassword().isBlank() ? null : hash(settings.adminPassword());
+        if (passwordHash != null && settings.adminUsername().isBlank())
+            throw new IllegalArgumentException("Configure jvmscope.admin-username with jvmscope.admin-password");
         directory = Files.createDirectories(settings.dataDir().resolve("apps"));
         catalog = DriverManager.getConnection("jdbc:sqlite:" + settings.dataDir().resolve("meta.db").toAbsolutePath());
         try {
@@ -51,18 +58,34 @@ final class AppRegistry implements AutoCloseable {
             try (var sql = catalog.createStatement()) {
                 sql.execute("""
                         CREATE TABLE IF NOT EXISTS apps(id TEXT PRIMARY KEY, digest TEXT UNIQUE,
-                          created_at INTEGER NOT NULL, seed_digest TEXT)""");
+                          created_at INTEGER NOT NULL, seed_digest TEXT, setup_nonce TEXT)""");
+                // Serialize catalog migration and key creation across server starts.
+                sql.executeUpdate("UPDATE apps SET digest=digest WHERE 0");
+                boolean needsMigration;
+                try (var columns = sql.executeQuery("SELECT name FROM pragma_table_info('apps') WHERE name='setup_nonce'")) {
+                    needsMigration = !columns.next();
+                }
+                if (needsMigration) sql.execute("ALTER TABLE apps ADD COLUMN setup_nonce TEXT");
             }
-            var seeds = new HashMap<String,String>();
-            if (settings.apps() != null) seeds.putAll(settings.apps());
-            if (!settings.token().isBlank() && seeds.putIfAbsent(settings.app(), hashHex(settings.token())) != null)
-                throw new IllegalArgumentException("Duplicate application configuration");
+            Path keyFile = settings.dataDir().resolve("agent-setup.key");
+            if (Files.notExists(keyFile)) {
+                Path staged = Files.createTempFile(settings.dataDir(), "agent-setup-", ".tmp");
+                try {
+                    Files.write(staged, randomBytes());
+                    Files.move(staged, keyFile);
+                } finally {
+                    Files.deleteIfExists(staged);
+                }
+            }
+            byte[] key = Files.readAllBytes(keyFile);
+            if (key.length != 32) throw new IOException("Invalid agent-setup.key");
+            setupKey = new SecretKeySpec(key, "HmacSHA256");
             try (var insert = catalog.prepareStatement("""
                     INSERT INTO apps(id,digest,created_at,seed_digest) VALUES(?,?,?,?)
-                    ON CONFLICT(id) DO UPDATE SET digest=excluded.digest,seed_digest=excluded.seed_digest
+                    ON CONFLICT(id) DO UPDATE SET digest=excluded.digest,seed_digest=excluded.seed_digest,setup_nonce=NULL
                     WHERE apps.digest IS NOT NULL AND apps.seed_digest IS NOT NULL
                       AND apps.seed_digest<>excluded.seed_digest""")) {
-                for (var entry : seeds.entrySet()) {
+                for (var entry : settings.apps().entrySet()) {
                     String digest = entry.getValue().toLowerCase(Locale.ROOT);
                     if (!validId(entry.getKey()) || !digest.matches("[0-9a-f]{64}") || adminDigest(digest))
                         throw new IllegalArgumentException("Invalid application ID or credential");
@@ -74,7 +97,7 @@ final class AppRegistry implements AutoCloseable {
                 }
                 insert.executeBatch();
             }
-            try (var sql = catalog.createStatement(); var rows = sql.executeQuery("SELECT id,digest,created_at FROM apps")) {
+            try (var sql = catalog.createStatement(); var rows = sql.executeQuery("SELECT id,digest,created_at,setup_nonce FROM apps")) {
                 while (rows.next()) {
                     String id = rows.getString(1), digest = rows.getString(2);
                     if (!validId(id)) throw new IllegalStateException("Invalid application ID in catalog");
@@ -82,11 +105,12 @@ final class AppRegistry implements AutoCloseable {
                         removeData(id);
                     } else {
                         if (adminDigest(digest)) throw new IllegalStateException("Admin and ingest credentials must be distinct");
-                        publish(new Registered(id, digest, rows.getLong(3), open(id)));
+                        publish(new Registered(id, digest, rows.getString(4), rows.getLong(3), open(id)));
                     }
                 }
             }
-            if (apps.isEmpty() && adminHash == null) throw new IllegalArgumentException("Configure an application or JVMSCOPE_ADMIN_TOKEN");
+            if (apps.isEmpty() && adminHash == null && passwordHash == null)
+                throw new IllegalArgumentException("Configure jvmscope.admin-username and jvmscope.admin-password");
             catalog.commit();
             catalog.setAutoCommit(true);
         } catch (RuntimeException | IOException | SQLException e) {
@@ -111,7 +135,18 @@ final class AppRegistry implements AutoCloseable {
 
     private void publish(Registered app) {
         apps.put(app.id(), app);
-        tokens.put(app.digest(), app.store());
+        registerDigest(app.digest(), app.store());
+        registerDigest(hashHex(visibleToken(app)), app.store());
+    }
+
+    private void registerDigest(String digest, AppStore store) {
+        var other = tokens.putIfAbsent(digest, store);
+        if (other != null && other != store) throw new IllegalStateException("Duplicate application credential");
+    }
+
+    private void revoke(Registered app) {
+        tokens.remove(app.digest(), app.store());
+        tokens.remove(hashHex(visibleToken(app)), app.store());
     }
 
     AppStore authenticate(String auth) {
@@ -120,15 +155,19 @@ final class AppRegistry implements AutoCloseable {
     }
 
     boolean isAdmin(String auth) {
-        return auth != null && auth.startsWith("Bearer ") && validPassword(auth.substring(7));
+        return adminHash != null && auth != null && auth.startsWith("Bearer ")
+                && MessageDigest.isEqual(adminHash, hash(auth.substring(7)));
     }
 
-    boolean validPassword(String password) {
-        return adminHash != null && password != null && MessageDigest.isEqual(adminHash, hash(password));
+    boolean validLogin(String username, String password) {
+        return passwordHash != null && password != null && settings.adminUsername().equals(username)
+                && MessageDigest.isEqual(passwordHash, hash(password));
     }
 
     private boolean adminDigest(String digest) {
-        return adminHash != null && MessageDigest.isEqual(adminHash, HexFormat.of().parseHex(digest));
+        byte[] bytes = HexFormat.of().parseHex(digest);
+        return (adminHash != null && MessageDigest.isEqual(adminHash, bytes))
+                || (passwordHash != null && MessageDigest.isEqual(passwordHash, bytes));
     }
 
     AppStore get(String id) {
@@ -165,20 +204,21 @@ final class AppRegistry implements AutoCloseable {
                     throw new ResponseStatusException(HttpStatus.CONFLICT, "Application database already exists");
             }
         }
-        String token = newToken(), digest = hashHex(token);
+        String nonce = newNonce(), token = setupToken(id, nonce), digest = hashHex(token);
         long now = System.currentTimeMillis();
         try (var save = catalog.prepareStatement("""
-                INSERT INTO apps(id,digest,created_at) VALUES(?,?,?) ON CONFLICT(id) DO UPDATE
-                SET digest=excluded.digest, created_at=excluded.created_at, seed_digest=NULL""")) {
+                INSERT INTO apps(id,digest,created_at,setup_nonce) VALUES(?,?,?,?) ON CONFLICT(id) DO UPDATE
+                SET digest=excluded.digest, created_at=excluded.created_at, seed_digest=NULL, setup_nonce=excluded.setup_nonce""")) {
             save.setString(1,id);
             save.setString(2,digest);
             save.setLong(3,now);
+            save.setString(4,nonce);
             save.executeUpdate();
         }
         try {
-            publish(new Registered(id,digest,now,open(id)));
+            publish(new Registered(id,digest,nonce,now,open(id)));
         } catch (SQLException failure) {
-            updateDigest(id,null);
+            updateDigest(id,null,null);
             removeData(id);
             throw failure;
         }
@@ -187,18 +227,18 @@ final class AppRegistry implements AutoCloseable {
 
     synchronized Credential rotate(String id) throws SQLException {
         var old = require(id);
-        String token = newToken(), digest = hashHex(token);
-        updateDigest(id,digest);
-        tokens.remove(old.digest());
-        publish(new Registered(id,digest,old.createdAt(),old.store()));
+        String nonce = newNonce(), token = setupToken(id, nonce), digest = hashHex(token);
+        updateDigest(id,digest,nonce);
+        revoke(old);
+        publish(new Registered(id,digest,nonce,old.createdAt(),old.store()));
         return new Credential(id,token);
     }
 
     synchronized void delete(String id) throws SQLException, IOException {
         var app = require(id);
         // The tombstone also prevents a configured bootstrap token from resurrecting the app on restart.
-        updateDigest(id,null);
-        tokens.remove(app.digest());
+        updateDigest(id,null,null);
+        revoke(app);
         apps.remove(id);
         app.store().close();
         removeData(id);
@@ -215,18 +255,44 @@ final class AppRegistry implements AutoCloseable {
         return app;
     }
 
-    private void updateDigest(String id, String digest) throws SQLException {
-        try (var sql = catalog.prepareStatement("UPDATE apps SET digest=? WHERE id=?")) {
+    Credential credential(String id) {
+        return new Credential(id, visibleToken(require(id)));
+    }
+
+    private String visibleToken(Registered app) {
+        if (app.nonce() != null) return setupToken(app.id(), app.nonce());
+        // A digest-only application keeps its original credential alongside a reproducible setup token.
+        return setupToken(app.id(), "legacy:" + app.digest());
+    }
+
+    private void updateDigest(String id, String digest, String nonce) throws SQLException {
+        try (var sql = catalog.prepareStatement("UPDATE apps SET digest=?, setup_nonce=? WHERE id=?")) {
             sql.setString(1,digest);
-            sql.setString(2,id);
+            sql.setString(2,nonce);
+            sql.setString(3,id);
             sql.executeUpdate();
         }
     }
 
-    private static String newToken() {
+    private String setupToken(String id, String nonce) {
+        try {
+            Mac mac = Mac.getInstance("HmacSHA256");
+            mac.init(setupKey);
+            return Base64.getUrlEncoder().withoutPadding().encodeToString(
+                    mac.doFinal((id + ":" + nonce).getBytes(StandardCharsets.UTF_8)));
+        } catch (GeneralSecurityException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    private static byte[] randomBytes() {
         byte[] bytes = new byte[32];
         RANDOM.nextBytes(bytes);
-        return Base64.getUrlEncoder().withoutPadding().encodeToString(bytes);
+        return bytes;
+    }
+
+    private static String newNonce() {
+        return Base64.getUrlEncoder().withoutPadding().encodeToString(randomBytes());
     }
 
     static String hashHex(String token) { return HexFormat.of().formatHex(hash(token)); }

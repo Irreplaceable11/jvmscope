@@ -11,6 +11,19 @@ import static org.junit.jupiter.api.Assertions.*;
 class QueryTest {
     @TempDir Path directory;
 
+    @Test void methodTraceKeepsOldRecordsReadableAndRejectsInvalidCallTrees() {
+        var req = RequestRecord.newBuilder();
+        assertNull(new TraceQuery.Detail("web", req.build()).methodTrace());
+        var call = MethodCall.newBuilder().setMethod("orders.Service.place").setJvmDescriptor("()V");
+        var tree = MethodTrace.newBuilder().addCalls(call);
+        req.setMethodTrace(tree);
+        assertTrue(TraceStorage.valid(ReportBatch.newBuilder().addRequests(req).build()));
+        req.setMethodTrace(tree.setCalls(0, call.setParentId(1)));
+        assertFalse(TraceStorage.valid(ReportBatch.newBuilder().addRequests(req).build()));
+        req.setMethodTrace(tree.setCalls(0, call.setParentId(0).setDurationMs(Double.NaN)));
+        assertFalse(TraceStorage.valid(ReportBatch.newBuilder().addRequests(req).build()));
+    }
+
     @Test void overviewMergesHistogramAndSumsAcrossInstancesAndUsesActualBucketDuration() throws Exception {
         try (var store = new AppStore(directory.resolve("metrics.db"), 16, 1)) {
             register(store,"web1",1);

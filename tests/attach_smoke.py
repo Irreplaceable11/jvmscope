@@ -16,6 +16,7 @@ import sqlite3
 import subprocess
 import tempfile
 from urllib.request import Request, urlopen
+from hashlib import sha256
 from smoke import AGENT, ROOT, SERVER, start, wait_for
 
 
@@ -54,7 +55,7 @@ def scenario(mode):
     with tempfile.TemporaryDirectory(prefix="jvmscope-attach-") as directory, ExitStack() as stack:
         temp = Path(directory)
         interval = 5 if mode == "warm" else 1
-        backend = start(stack, temp / "server.log", dict(env, JVMSCOPE_TOKEN=token, JVMSCOPE_ADMIN_TOKEN=admin,
+        backend = start(stack, temp / "server.log", dict(env, JVMSCOPE_APPS_DEMO=sha256(token.encode()).hexdigest(), JVMSCOPE_ADMIN_TOKEN=admin,
             JVMSCOPE_DATA_DIR=directory, JVMSCOPE_GRPC_PORT=str(rpc_port)),
             "--enable-native-access=ALL-UNNAMED", "-jar", str(SERVER), "--server.address=127.0.0.1",
             f"--server.port={http}", f"--jvmscope.report-interval-sec={interval}")

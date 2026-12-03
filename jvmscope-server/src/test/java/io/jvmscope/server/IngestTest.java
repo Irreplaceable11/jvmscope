@@ -32,7 +32,7 @@ class IngestTest {
                       PRIMARY KEY(instance_id,trace_id,ordinal)) WITHOUT ROWID""");
             ddl.execute("INSERT INTO sql_records VALUES('old',1,0,199,'mysql','select ?',12)");
         }
-        var settings = new Settings("demo", "token", "admin", Map.of(), directory, 0, 16, 10);
+        var settings = new Settings("admin", Map.of("demo", AppRegistry.hashHex("token")), directory, 0, 16, 10);
         var statement = SqlRecord.newBuilder().setSqlTemplate("select ?").setSql("select 42")
                 .setDbType("mysql").setDurationMs(1500).build();
         var batch = ReportBatch.newBuilder().setInstanceId("worker").setSeq(1)
@@ -68,7 +68,7 @@ class IngestTest {
     }
 
     @Test void reportIsDurableDeduplicatedAndRoutedByCredential() throws Exception {
-        var settings = new Settings("ignored", "", "admin", Map.of("one", AppRegistry.hashHex("first"),
+        var settings = new Settings("admin", Map.of("one", AppRegistry.hashHex("first"),
                 "two", AppRegistry.hashHex("second")), directory, 0, 16, 10);
         var instance = Instance.newBuilder().setInstanceId("host:12").setAppName("two").setStartTimeMs(20).build();
         var batch = ReportBatch.newBuilder().setInstanceId(instance.getInstanceId()).setSeq(1)

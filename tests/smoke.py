@@ -1,6 +1,7 @@
 """Run after mvn clean verify, with JDK 25 on PATH. Uses only the Python standard library."""
 
 import argparse
+from hashlib import sha256
 import json
 import os
 from pathlib import Path
@@ -80,8 +81,8 @@ def main():
         temp = Path(directory)
         try:
             with ExitStack() as stack:
-                server_env = dict(env, JVMSCOPE_TOKEN=token,
-                    JVMSCOPE_ADMIN_TOKEN=admin, JVMSCOPE_APP="demo", JVMSCOPE_DATA_DIR=directory,
+                server_env = dict(env, JVMSCOPE_APPS_DEMO=sha256(token.encode()).hexdigest(),
+                    JVMSCOPE_ADMIN_TOKEN=admin, JVMSCOPE_DATA_DIR=directory,
                     JVMSCOPE_GRPC_PORT=str(grpc_port))
                 host = "127.0.0.1"
                 if args.tls:

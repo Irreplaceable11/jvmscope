@@ -16,6 +16,7 @@ from urllib.request import Request, urlopen
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
 from smoke import AGENT, SERVER, start, wait_for
+from hashlib import sha256
 
 VERSIONS = {
     "2.7.18": ("tomcat", "jetty", "undertow"),
@@ -76,7 +77,7 @@ def main():
 
     with tempfile.TemporaryDirectory(prefix="jvmscope-compat-") as directory, ExitStack() as stack:
         temp = Path(directory)
-        server = start(stack, temp / "server.log", dict(env, JVMSCOPE_APP="demo", JVMSCOPE_TOKEN=token,
+        server = start(stack, temp / "server.log", dict(env, JVMSCOPE_APPS_DEMO=sha256(token.encode()).hexdigest(),
                        JVMSCOPE_ADMIN_TOKEN=admin, JVMSCOPE_DATA_DIR=directory, JVMSCOPE_GRPC_PORT=str(grpc)),
                        "--enable-native-access=ALL-UNNAMED", "-jar", str(SERVER), "--server.address=127.0.0.1",
                        f"--server.port={http}", "--jvmscope.report-interval-sec=1")

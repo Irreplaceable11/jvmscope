@@ -46,6 +46,8 @@ message AgentConfig {
   repeated string exclude_paths  = 12;
   uint32 max_endpoints         = 13;
   bool capture_orphan_sql      = 14;   // retain slow executions outside an HTTP request
+  bool trace_methods           = 15;
+  repeated string method_packages = 16;
 }
 
 message ReportBatch {
@@ -98,6 +100,22 @@ message RequestRecord {
   string error           = 15;
   repeated SqlRecord sqls = 16;
   uint32 sql_overflow    = 17;
+  MethodTrace method_trace = 18; // present only when selected at request entry
+}
+
+message MethodTrace {
+  repeated MethodCall calls = 1; // entry order, one-based IDs
+  bool truncated = 2;
+}
+
+message MethodCall {
+  uint32 parent_id = 1; // zero for a root
+  string method = 2;
+  string jvm_descriptor = 3; // JVM descriptor distinguishes overloads
+  double offset_ms = 4;
+  double duration_ms = 5;
+  bool failed = 6;
+  bool incomplete = 7; // still running when the request closed
 }
 
 message SqlRecord {

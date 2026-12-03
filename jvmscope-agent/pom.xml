@@ -16,6 +16,7 @@
     <module>agent-core</module>
     <module>plugins/plugin-servlet</module>
     <module>plugins/plugin-jdbc</module>
+    <module>plugins/plugin-executor</module>
     <module>agent-bundle</module>
     <module>agent-dist</module>
   </modules>

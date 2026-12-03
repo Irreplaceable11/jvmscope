@@ -1,18 +1,26 @@
 """Exercise Servlet advice and real JDBC advice using a disposable PostgreSQL or MySQL database."""
 
+import argparse
+import concurrent.futures
 import json
 import os
 from pathlib import Path
 import secrets
 import socket
+import subprocess
 import tempfile
 import time
 from contextlib import ExitStack
 from urllib.request import Request, urlopen
+from hashlib import sha256
 from smoke import AGENT, ROOT, SERVER, start, wait_for
 
 
 def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--attach", action="store_true")
+    parser.add_argument("--virtual", action="store_true", help="exercise Java 21 virtual Servlet and child threads")
+    args = parser.parse_args()
     jdbc = os.environ["SMOKE_JDBC_URL"]
     db_type = jdbc.split(":")[1]
     sample = ROOT / "tests/sample-app/target/sample-app-1.jar"
@@ -45,24 +53,34 @@ def main():
 
     with tempfile.TemporaryDirectory(prefix="jvmscope-sql-") as directory, ExitStack() as stack:
         temp = Path(directory)
-        server = start(stack, temp / "server.log", dict(env, JVMSCOPE_TOKEN=token,
+        server = start(stack, temp / "server.log", dict(env, JVMSCOPE_APPS_DEMO=sha256(token.encode()).hexdigest(),
             JVMSCOPE_ADMIN_TOKEN=admin, JVMSCOPE_DATA_DIR=directory, JVMSCOPE_GRPC_PORT=str(grpc)),
             "--enable-native-access=ALL-UNNAMED", "-jar", str(SERVER), f"--server.port={http}",
             "--server.address=127.0.0.1", "--jvmscope.report-interval-sec=1")
         wait_for([server], lambda: query("/config"), "server startup")
-        query("/config", {"captureBody": True, "maxBodyBytes": 4, "requestSampleRate": 1})
+        query("/config", {"captureBody": True, "maxBodyBytes": 4, "requestSampleRate": 1,
+                          "excludePaths": ["/health", "/untracked"]})
+        options = f"app=demo;instance=sample;server=127.0.0.1:{grpc}"
+        java = os.environ.get("SMOKE_AGENT_JAVA", "java")
         host = start(stack, temp / "app.log", dict(env, JVMSCOPE_TOKEN=token),
-            f"-javaagent:{AGENT}=app=demo;instance=sample;server=127.0.0.1:{grpc}",
-            "-jar", str(sample), "--server.address=127.0.0.1", f"--server.port={app}")
+            *([] if args.attach else [f"-javaagent:{AGENT}={options}"]),
+            "-jar", str(sample), "--server.address=127.0.0.1", f"--server.port={app}",
+            f"--spring.threads.virtual.enabled={str(args.virtual).lower()}", java=java)
         def healthy():
             with urlopen(origin + "/health", timeout=3) as reply:
                 return reply.read() == b"ready"
         wait_for([server, host], healthy, "sample application startup")
+        if args.attach:
+            subprocess.run([java, "-jar", str(AGENT.with_name("jvmscope-attach.jar")), str(host.pid), options],
+                           env=dict(env, JVMSCOPE_TOKEN=token), check=True, timeout=45)
         wait_for([server, host], lambda: query("/instances/sample/jvm"), "agent registration")
-        def find(number):
+        def find_uri(uri):
             for row in query("/requests"):
-                if row["uri"] == f"/orders/{number}":
+                if row["uri"] == uri:
                     return query("/requests/sample/" + row["traceId"])
+
+        def find(number):
+            return find_uri(f"/orders/{number}")
 
         order(7021)
         detail = wait_for([server, host], lambda: find(7021), "template-mode request detail")
@@ -87,11 +105,27 @@ def main():
         assert any(r["sqlTemplate"] == statements[0]["sqlTemplate"] for r in query("/sql/slow"))
         with urlopen(origin + "/background", timeout=10) as reply:
             assert reply.read() == b"73"
-        wait_for([server, host], lambda: any("background" in s["sqlTemplate"] for s in query("/sql/slow")),
-                 "slow SQL from a background thread")
-        background = next(r for r in query("/requests") if r["uri"] == "/background")
-        assert background["sqlCount"] == 0, background
-        print(f"PASS: real {db_type} requests, body truncation, masked parameters, SQL linkage, live mode change and orphan SQL")
+        background = wait_for([server, host], lambda: find_uri("/background"), "joined future SQL")
+        sqls = [s["sqlTemplate"] for s in background["sqls"]]
+        assert len(sqls) == 2 and "background" in sqls[0] and "continuation" in sqls[1], background
+        if args.virtual:
+            tasks = [(8101, "thread"), (8102, "submit"), (8103, "execute")]
+            def parallel(task):
+                number, mode = task
+                with urlopen(f"{origin}/parallel/{number}?mode={mode}", timeout=15) as reply:
+                    assert int(reply.read()) == number * 2
+            with concurrent.futures.ThreadPoolExecutor(len(tasks)) as clients:
+                list(clients.map(parallel, tasks))
+            for number, _ in tasks:
+                detail = wait_for([server, host], lambda: find_uri(f"/parallel/{number}"), "parallel SQL")
+                sqls = [s["sql"] for s in detail["sqls"]]
+                assert len(sqls) == 2 and all(str(number) in s for s in sqls), detail
+                assert any("pooled" in s for s in sqls) and any("virtual" in s for s in sqls), detail
+        with urlopen(origin + "/untracked", timeout=10) as reply:
+            assert reply.read() == b"81"
+        wait_for([server, host], lambda: any("orphan" in s["sqlTemplate"] for s in query("/sql/slow")),
+                 "unassociated SQL on a reused worker")
+        print(f"PASS: {db_type} request and async SQL linkage, live mode change and orphan SQL")
 
 
 if __name__ == "__main__":

@@ -10,6 +10,7 @@ const { data, error, busy, reload } = useLoad((s) => get<Config>('/config', s), 
 const draft = ref<Config>(),
   masked = ref(''),
   excluded = ref(''),
+  packages = ref(''),
   saving = ref(false),
   saved = ref(false),
   saveError = ref('')
@@ -17,6 +18,7 @@ function populate(c: Config) {
   draft.value = { ...c }
   masked.value = c.maskedKeys.join('\n')
   excluded.value = c.excludePaths.join('\n')
+  packages.value = (c.methodPackages || []).join('\n')
 }
 watch(data, (c) => {
   if (c) populate(c)
@@ -33,7 +35,8 @@ async function save() {
   saveError.value = ''
   saved.value = false
   try {
-    const update = { ...draft.value, maskedKeys: list(masked.value), excludePaths: list(excluded.value) }
+    const update = { ...draft.value, maskedKeys: list(masked.value), excludePaths: list(excluded.value),
+      methodPackages: list(packages.value) }
     const res = await api.put<Config>(appPath(app.value, '/config'), update)
     populate(res.data)
     store.intervalSec = res.data.reportIntervalSec
@@ -93,6 +96,14 @@ const fields: {
                 :step="f.step || 1"
                 required
             /></label>
+          </div>
+        </section>
+        <section class="panel">
+          <div class="panel-title"><h2>业务方法</h2></div>
+          <div class="form-grid">
+            <label class="check"><input v-model="draft.traceMethods" type="checkbox" />采集业务方法调用</label>
+            <label>业务包名<textarea v-model="packages" rows="3" placeholder="com.example.orders"
+              :required="draft.traceMethods"></textarea><small>每行一个 Java 包名，包含子包。沿用请求采样率，每个请求最多记录 256 次调用。</small></label>
           </div>
         </section>
         <section class="panel">

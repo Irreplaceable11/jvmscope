@@ -86,6 +86,14 @@ final class TraceStorage {
             for (var sql : r.getSqlsList()) {
                 if (!validSql(sql)) return false;
             }
+            var tree = r.getMethodTrace();
+            if (tree.getCallsCount() > 256) return false;
+            for (int i = 0; i < tree.getCallsCount(); i++) {
+                var call = tree.getCalls(i);
+                if (call.getParentId() < 0 || call.getParentId() > i || call.getMethod().isEmpty()
+                        || call.getMethod().length() > 512 || call.getJvmDescriptor().length() > 512
+                        || !duration(call.getDurationMs()) || !duration(call.getOffsetMs())) return false;
+            }
         }
         return true;
     }

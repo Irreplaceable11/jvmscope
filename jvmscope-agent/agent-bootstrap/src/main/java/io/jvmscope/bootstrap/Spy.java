@@ -8,8 +8,16 @@ public final class Spy {
     }
 
     public interface Handler {
+        default MethodScope methodEnter(String method, String descriptor) { return null; }
         Scope enter(String plugin, Object request, Object response);
         Scope sqlEnter(String plugin, Object statement, String sql, boolean batch);
+        default Object wrap(String plugin, Object task, Class<?> type) { return task; }
+    }
+
+    public interface MethodScope { void finish(boolean failed); }
+
+    public static MethodScope methodEnter(String method, String descriptor) {
+        return HANDLER.methodEnter(method, descriptor);
     }
 
     public static final Handler NOOP = new Handler() {
@@ -19,6 +27,11 @@ public final class Spy {
     public static volatile Handler HANDLER = NOOP;
 
     private Spy() {}
+
+    public static Object wrap(String plugin, Object task, Class<?> type) {
+        try { return HANDLER.wrap(plugin, task, type); }
+        catch (Throwable ignored) { return task; }
+    }
 
     public static Object enter(String plugin, Object request, Object response) {
         try { return HANDLER.enter(plugin, request, response); }

@@ -39,6 +39,13 @@ final class AppConfig {
                 case "enabled" -> next.setEnabled(bool(value));
                 case "captureBody" -> next.setCaptureBody(bool(value));
                 case "captureOrphanSql" -> next.setCaptureOrphanSql(bool(value));
+                case "traceMethods" -> next.setTraceMethods(bool(value));
+                case "methodPackages" -> {
+                    var packages = strings(value).stream().map(String::trim).distinct().toList();
+                    if (packages.stream().anyMatch(p -> !javax.lang.model.SourceVersion.isName(p)))
+                        throw invalid("methodPackages");
+                    next.clearMethodPackages().addAllMethodPackages(packages);
+                }
                 case "requestSampleRate" -> {
                     if (!(value instanceof Number n) || !(n.doubleValue() >= 0 && n.doubleValue() <= 1)) throw invalid("requestSampleRate");
                     next.setRequestSampleRate(n.doubleValue());
@@ -59,6 +66,7 @@ final class AppConfig {
                 default -> throw invalid(entry.getKey());
             }
         }
+        if (next.getTraceMethods() && next.getMethodPackagesCount() == 0) throw invalid("methodPackages");
         if (old.equals(next.build())) return old;
         return next.setVersion(Math.incrementExact(old.getVersion())).build();
     }

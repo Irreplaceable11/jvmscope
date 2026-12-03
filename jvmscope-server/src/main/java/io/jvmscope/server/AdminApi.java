@@ -3,7 +3,9 @@ package io.jvmscope.server;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import java.util.List;
+import org.springframework.core.io.ClassPathResource;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.context.request.RequestContextHolder;
 import org.springframework.web.context.request.ServletRequestAttributes;
@@ -15,9 +17,27 @@ final class AdminApi {
     private static final String ADMIN = "jvmscope.admin";
     private final AppRegistry apps;
 
-    AdminApi(AppRegistry apps) { this.apps = apps; }
-    record Login(String password) {}
+    private final Settings settings;
+
+    AdminApi(AppRegistry apps, Settings settings) {
+        this.apps = apps;
+        this.settings = settings;
+    }
+    record Login(String username, String password) {}
     record Create(String id) {}
+    record AgentSetup(String id, String token, int grpcPort, boolean tls) {}
+
+    private AgentSetup setup(AppRegistry.Credential credential) {
+        return new AgentSetup(credential.id(), credential.token(), settings.grpcPort(),
+                !settings.hardening().grpcTlsCert().isEmpty());
+    }
+
+    @GetMapping(value="/agent/download", produces="application/zip")
+    ResponseEntity<ClassPathResource> download(@RequestHeader(value="Authorization",required=false) String auth) {
+        authorize(apps, auth);
+        return ResponseEntity.ok().header("Content-Disposition", "attachment; filename=\"jvmscope-agent.zip\"")
+                .body(new ClassPathResource("downloads/jvmscope-agent.zip"));
+    }
 
     @ModelAttribute
     void preventAdminCaching(HttpServletResponse response) {
@@ -43,7 +63,7 @@ final class AdminApi {
     @PostMapping(value="/login", consumes="application/json")
     @ResponseStatus(HttpStatus.NO_CONTENT)
     void login(@RequestBody Login login, HttpServletRequest request) {
-        if (!apps.validPassword(login.password())) throw new ResponseStatusException(HttpStatus.UNAUTHORIZED);
+        if (!apps.validLogin(login.username(), login.password())) throw new ResponseStatusException(HttpStatus.UNAUTHORIZED);
         var previous = request.getSession(false);
         if (previous != null) previous.invalidate();
         request.getSession(true).setAttribute(ADMIN, Boolean.TRUE);
@@ -65,17 +85,24 @@ final class AdminApi {
 
     @PostMapping(value="/apps", consumes="application/json")
     @ResponseStatus(HttpStatus.CREATED)
-    AppRegistry.Credential create(@RequestHeader(value="Authorization",required=false) String auth,
+    AgentSetup create(@RequestHeader(value="Authorization",required=false) String auth,
                                   @RequestBody Create input) throws Exception {
         authorize(apps,auth);
-        return apps.create(input.id());
+        return setup(apps.create(input.id()));
     }
 
     @PostMapping("/apps/{app}/token/rotate")
-    AppRegistry.Credential rotate(@RequestHeader(value="Authorization",required=false) String auth,
+    AgentSetup rotate(@RequestHeader(value="Authorization",required=false) String auth,
                                   @PathVariable("app") String app) throws Exception {
         authorize(apps,auth);
-        return apps.rotate(app);
+        return setup(apps.rotate(app));
+    }
+
+    @GetMapping("/apps/{app}/agent-setup")
+    AgentSetup agentSetup(@RequestHeader(value="Authorization",required=false) String auth,
+                          @PathVariable("app") String app) throws Exception {
+        authorize(apps,auth);
+        return setup(apps.credential(app));
     }
 
     @DeleteMapping("/apps/{app}")

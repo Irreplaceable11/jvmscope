@@ -34,7 +34,7 @@ class IngestLoadTest {
     @Test @Timeout(90) void independentStoresCommitConcurrentlyAndRecoverFromBackpressure() throws Exception {
         int batches = Integer.getInteger("jvmscope.load.batches", 512);
         assertTrue(batches >= CLIENTS_PER_APP && batches <= 10000);
-        var settings = new Settings("", "", "admin", Map.of("a", AppRegistry.hashHex("token-a"),
+        var settings = new Settings("admin", Map.of("a", AppRegistry.hashHex("token-a"),
                 "b", AppRegistry.hashHex("token-b")), directory, 0, CAPACITY, 1);
         try (var apps = new AppRegistry(settings); var workers = Executors.newVirtualThreadPerTaskExecutor()) {
             var ingest = new GrpcIngest(apps, settings);

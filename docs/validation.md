@@ -1,4 +1,4 @@
-# M5 / M6 验证记录
+# M5–M7 验证记录
 
 下列结果来自 Windows 11 x64 本机。服务端运行在 Temurin 25.0.3，数据库、监听端口和凭据均为测试临时创建。构建入口是仓库根目录的 `mvn clean verify`。
 
@@ -20,6 +20,12 @@ mvn -pl jvmscope-agent/plugins/plugin-jdbc -am test -Dtest=JdbcPluginTest -Dsure
 ```
 
 Spring Boot、Servlet 容器、连接池及数据访问框架的组合与复测方法见[框架兼容测试](../tests/compat/README.md)。
+
+## M7 请求上下文
+
+- 在 Temurin 21.0.9 上开启 Spring Boot 虚拟线程，使用 PostgreSQL 16.6 实库。分别执行 `python tests/request_sql_smoke.py --virtual` 和 `python tests/request_sql_smoke.py --virtual --attach`。两种加载方式均检查异步回调的 SQL，以及并发请求复用同一工作线程时每条 SQL 的实际参数和所属请求。
+- `RequestCollectorTest` 用屏障让同一请求的两个 JDBC 调用同时在途，覆盖并发收集和条数上限。另覆盖跨过请求结束点的 SQL，以及迟到任务在另一请求线程上抛错后恢复原绑定。
+- 本机另做了独立的对象滞留检查。JDK 21 的采集器在 64 MiB 堆内依次结束 8,000 个请求，每个请求带 64 KiB 模拟负载，派出的虚拟线程任务均等待同一个闸门。全部请求结束、8,000 个任务均到达闸门后放行，每个任务都验证了旧请求已失效。这项检查测的是已结束请求的引用释放，生产流量下同时在途请求的容量仍需按实际负载测量。
 
 ## HTTP 负载
 

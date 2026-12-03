@@ -63,6 +63,7 @@ export interface Sql {
   error: string
 }
 export interface Detail extends RequestRow {
+  methodTrace?: { calls: MethodCall[]; truncated: boolean } | null
   clientIp: string
   threadName: string
   queryParams: Record<string, string>
@@ -73,6 +74,19 @@ export interface Detail extends RequestRow {
   error: string
   sqls: Sql[]
   sqlOverflow: number
+}
+export interface MethodCall {
+  parentId: number
+  method: string
+  descriptor: string
+  offsetMs: number
+  durationMs: number
+  failed: boolean
+  incomplete: boolean
+}
+export interface CallNode extends MethodCall {
+  id: number
+  children: CallNode[]
 }
 export interface SlowSql {
   dbType: string
@@ -124,6 +138,8 @@ export interface JvmPoint {
   }
 }
 export interface Config {
+  traceMethods: boolean
+  methodPackages: string[]
   version: number
   enabled: boolean
   reportIntervalSec: number

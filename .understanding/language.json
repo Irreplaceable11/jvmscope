@@ -1,0 +1,23 @@
+{
+  "default": "zh",
+  "languages": {
+    "zh": {
+      "goal": "验收条件",
+      "current": "当前行为",
+      "history": "变更历史",
+      "change_revision": "代码版本",
+      "previous_goal": "当时的验收条件",
+      "change_behavior": "变更后的行为",
+      "evidence": "验证依据",
+      "details": "实现与取舍",
+      "method": "验证方式",
+      "revision": "验证版本",
+      "ref": "参考资料",
+      "output": "输出摘录",
+      "observed": "已验证",
+      "failed": "验证失败",
+      "inferred": "代码推断",
+      "unverified": "尚未验证"
+    }
+  }
+}

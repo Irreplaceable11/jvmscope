@@ -1,5 +1,6 @@
 target/
 data/
+/application.properties
 __pycache__/
 *.log
 .idea/

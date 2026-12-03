@@ -42,6 +42,8 @@ const config = {
   sqlMode: 'TEMPLATE',
   captureBody: false,
   captureOrphanSql: false,
+  traceMethods: false,
+  methodPackages: [] as string[],
   maskedKeys: ['password'],
   excludePaths: ['/health'],
 }
@@ -51,6 +53,7 @@ async function fixture(page: Page, logged = true) {
     pageErrors: string[] = []
   page.on('pageerror', (e) => pageErrors.push(e.message))
   let settings = { ...config }
+  const setupTokens = new Map<string, string>()
   const apps = [{ id, onlineCount: 1, instanceCount: 1, createdAt: now }]
   await page.route('**/api/**', async (route) => {
     const req = route.request(),
@@ -59,7 +62,7 @@ async function fixture(page: Page, logged = true) {
       method = req.method()
     const json = (payload: unknown, status = 200) => route.fulfill({ status, json: payload })
     if (method !== 'GET' && req.headers()['x-jvmscope-request'] !== '1') return json({}, 403)
-    if (path === '/api/login' && req.postDataJSON().password === 'test-password') {
+    if (path === '/api/login' && req.postDataJSON().username === 'operator' && req.postDataJSON().password === 'test-password') {
       logged = true
       return route.fulfill({ status: 204 })
     }
@@ -71,10 +74,16 @@ async function fixture(page: Page, logged = true) {
     if (path === '/api/apps') {
       if (method === 'GET') return json(apps)
       const { id } = req.postDataJSON()
+      setupTokens.set(id, 'one-time-create')
       apps.push({ id, onlineCount: 0, instanceCount: 0, createdAt: now })
-      return json({ id, token: 'one-time-create' }, 201)
+      return json({ id, token: 'one-time-create', grpcPort: 9443, tls: true }, 201)
     }
-    if (path.endsWith('/token/rotate')) return json({ id: path.split('/')[3], token: 'one-time-rotate' })
+    const appId = path.split('/')[3]
+    if (path.endsWith('/agent-setup')) return json({ id: appId, token: setupTokens.get(appId) ?? 'legacy-setup-token', grpcPort: 9443, tls: true })
+    if (path.endsWith('/token/rotate')) {
+      setupTokens.set(appId, 'one-time-rotate')
+      return json({ id: appId, token: 'one-time-rotate', grpcPort: 9443, tls: true })
+    }
     if (method === 'DELETE') {
       apps.splice(
         apps.findIndex((x) => x.id === path.split('/')[3]),
@@ -110,6 +119,11 @@ async function fixture(page: Page, logged = true) {
         return json({
           ...trace,
           pathParams: { id: '7' },
+          methodTrace: { truncated: false, calls: [
+            { parentId: 0, method: 'orders.Controller.get', descriptor: '()V', durationMs: 10 },
+            { parentId: 1, method: 'orders.Service.find', descriptor: '(I)V', durationMs: 0.05 },
+            { parentId: 1, method: 'orders.Service.find', descriptor: '(I)V', durationMs: 0.04 },
+          ] },
           formParams: {},
           queryParams: {},
           body: '',
@@ -171,17 +185,41 @@ async function fixture(page: Page, logged = true) {
 test('管理员会话与应用凭据生命周期', async ({ page }) => {
   const check = await fixture(page, false)
   await page.goto('/')
-  await page.getByLabel('管理员凭据').fill('test-password')
+  await page.getByLabel('管理员账号').fill('operator')
+  await page.getByLabel('管理员密码').fill('test-password')
   await page.getByRole('button', { name: '登录监控台' }).click()
   await page.getByRole('button', { name: '创建应用' }).click()
-  await page.getByLabel('应用标识').fill('new-app')
-  await page.getByRole('button', { name: '创建', exact: true }).click()
+  const appId = page.getByLabel('应用标识')
+  await expect(appId).toBeFocused()
+  await appId.click()
+  await page.keyboard.type('new-app')
+  await expect(appId).toHaveValue('new-app')
+  await page.keyboard.press('Enter')
   await expect(page.getByRole('textbox', { name: '上报凭据' })).toHaveValue('one-time-create')
+  await expect(page.getByRole('link', { name: '下载 Agent（ZIP）' })).toHaveAttribute('href', '/api/agent/download')
+  await expect(page.getByLabel('gRPC 上报地址')).toHaveValue(/:9443$/)
+  await page.getByLabel('gRPC 上报地址').fill('monitor.example:9443')
+  await expect(page.getByLabel('启动命令', { exact: true })).toHaveValue(
+    'java "-javaagent:./jvmscope-agent/jvmscope-agent.jar=server=monitor.example:9443;app=new-app;token=one-time-create;tls=true" -jar app.jar'
+  )
+  await page.getByLabel('gRPC 上报地址').fill('invalid;port')
+  await expect(page.getByRole('button', { name: '复制启动命令' })).toBeDisabled()
   await page.getByRole('button', { name: '完成' }).click()
   const app = page.locator('article').filter({ hasText: 'new-app' })
+  await page.reload()
+  await app.getByRole('button', { name: '接入信息' }).click()
+  await expect(page.getByLabel('上报凭据')).toHaveValue('one-time-create')
+  await expect(page.getByLabel('启动命令', { exact: true })).toHaveValue(/token=one-time-create;tls=true/)
+  await page.getByRole('button', { name: '完成' }).click()
+  await page.locator('article').filter({ hasText: 'orders' }).getByRole('button', { name: '接入信息' }).click()
+  await expect(page.getByLabel('上报凭据')).toHaveValue('legacy-setup-token')
+  await expect(page.getByLabel('启动命令', { exact: true })).toHaveValue(/token=legacy-setup-token;/)
+  await expect(page.getByRole('link', { name: '下载 Agent（ZIP）' })).toBeVisible()
+  await page.getByRole('button', { name: '完成' }).click()
   await app.getByRole('button', { name: '轮换凭据' }).click()
   await page.getByRole('button', { name: '确认轮换' }).click()
   await expect(page.getByRole('textbox', { name: '上报凭据' })).toHaveValue('one-time-rotate')
+  await expect(page.getByLabel('启动命令', { exact: true })).toHaveValue(/token=one-time-rotate;tls=true/)
   await page.getByRole('button', { name: '完成' }).click()
   await app.getByRole('button', { name: '删除 new-app' }).click()
   await expect(page.getByRole('button', { name: '确认删除' })).toBeDisabled()
@@ -201,6 +239,10 @@ test('概览、端点、请求和 SQL 样例可互相下钻', async ({ page }) =
   await expect(page.getByRole('heading', { name: '耗时分布' })).toBeVisible()
   await page.getByRole('link', { name: 'GET /orders/7' }).click()
   await expect(page.getByText('Trace ' + trace.traceId)).toBeVisible()
+  await expect(page.getByText('orders.Service.find').first()).toBeHidden()
+  await page.getByText('orders.Controller.get').click()
+  await expect(page.getByText('orders.Service.find')).toHaveCount(2)
+  await expect(page.getByText('50 µs')).toBeVisible()
   await expect(page.getByRole('heading', { name: 'SQL 时间线' })).toBeVisible()
   await page.getByRole('link', { name: '请求追踪', exact: true }).first().click()
   await page.getByLabel('关键词').fill('orders')
@@ -230,10 +272,15 @@ test('自定义时间、JVM 指标与配置热更新', async ({ page }) => {
   await page.getByRole('link', { name: '采集配置' }).click()
   await page.getByLabel('SQL 模式').selectOption('REAL')
   await page.getByLabel('正常请求采样率').fill('0.2')
+  await expect(page.getByLabel('采集业务方法调用')).not.toBeChecked()
+  await page.getByLabel('采集业务方法调用').check()
+  await page.getByLabel('业务包名').fill('com.example.orders')
   await page.getByRole('button', { name: '保存配置' }).click()
   await expect(page.getByRole('status')).toHaveText('已保存 · 版本 2')
   await page.reload()
   await expect(page.getByLabel('SQL 模式')).toHaveValue('REAL')
+  await expect(page.getByLabel('采集业务方法调用')).toBeChecked()
+  await expect(page.getByLabel('业务包名')).toHaveValue('com.example.orders')
   check()
 })
 

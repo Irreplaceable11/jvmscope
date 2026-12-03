@@ -26,7 +26,8 @@ import type { Config } from './model'
 const route = useRoute(),
   router = useRouter(),
   store = useConsole()
-const password = ref(''),
+const username = ref(''),
+  password = ref(''),
   error = ref(''),
   starting = ref(true),
   pending = ref(false),
@@ -100,7 +101,7 @@ async function login() {
   pending.value = true
   error.value = ''
   try {
-    await api.post('/login', { password: password.value })
+    await api.post('/login', { username: username.value, password: password.value })
     password.value = ''
     await store.loadApps()
   } catch (e) {
@@ -163,13 +164,13 @@ function switchApp(event: Event) {
         <span class="brand-icon"><Activity /></span><b>JvmScope</b>
       </div>
       <h1>管理员登录</h1>
+      <label>管理员账号<input v-model="username" required autocomplete="username" autofocus /></label>
       <label
-        >管理员凭据<input
+        >管理员密码<input
           v-model="password"
           type="password"
           required
           autocomplete="current-password"
-          autofocus
       /></label>
       <p v-if="error" class="error" role="alert">{{ error }}</p>
       <button class="primary" :disabled="pending">

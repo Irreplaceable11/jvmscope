@@ -10,6 +10,7 @@
     <dependency><groupId>io.jvmscope</groupId><artifactId>agent-core</artifactId><version>${project.version}</version></dependency>
     <dependency><groupId>io.jvmscope</groupId><artifactId>plugin-servlet</artifactId><version>${project.version}</version></dependency>
     <dependency><groupId>io.jvmscope</groupId><artifactId>plugin-jdbc</artifactId><version>${project.version}</version></dependency>
+    <dependency><groupId>io.jvmscope</groupId><artifactId>plugin-executor</artifactId><version>${project.version}</version></dependency>
   </dependencies>
   <build><plugins>
   <plugin>

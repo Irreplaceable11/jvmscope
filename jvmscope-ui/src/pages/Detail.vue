@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { ArrowLeft } from 'lucide-vue-next'
-import type { Config, Detail } from '../model'
+import { computed } from 'vue'
+import type { CallNode, Config, Detail } from '../model'
+import MethodBranch from '../components/MethodBranch.vue'
 import { date, ms, timeQuery, useApp, useLoad } from '../shared'
 import FetchState from '../components/FetchState.vue'
 const { app, route, get } = useApp()
@@ -17,6 +19,18 @@ const { data, error, busy, reload } = useLoad(async (s) => {
   ])
   return { detail, mode: config.sqlMode }
 }, false)
+const methodRoots = computed(() => {
+  const roots: CallNode[] = []
+  const nodes: CallNode[] = []
+  for (const call of data.value?.detail.methodTrace?.calls ?? []) {
+    const node: CallNode = { ...call, id: nodes.length + 1, children: [] }
+    const parent = nodes[call.parentId - 1]
+    if (parent) parent.children.push(node)
+    else roots.push(node)
+    nodes.push(node)
+  }
+  return roots
+})
 function bar(offset: number, duration: number, total: number) {
   const left = Math.max(0, Math.min(100, (offset / Math.max(1, total)) * 100))
   return {
@@ -87,6 +101,19 @@ function bar(offset: number, duration: number, total: number) {
           <summary>请求体 {{ data.detail.bodyTruncated ? '（已截断）' : '' }}</summary>
           <pre>{{ data.detail.body || '无记录' }}</pre>
         </details>
+      </section>
+      <section class="panel">
+        <div class="panel-title">
+          <h2>业务方法调用</h2>
+          <span v-if="data.detail.methodTrace">{{ data.detail.methodTrace.calls.length }} 次调用</span>
+        </div>
+        <p v-if="!data.detail.methodTrace" class="note">这次请求没有采集方法明细。</p>
+        <p v-else-if="!methodRoots.length" class="note">这次请求已采样，未经过匹配的业务方法。</p>
+        <template v-else>
+          <p class="note">耗时包含子调用，并行调用的耗时可能重叠。</p>
+          <p v-if="data.detail.methodTrace?.truncated" class="note">已达到记录上限，仅展示前 256 次调用。</p>
+          <MethodBranch :nodes="methodRoots" />
+        </template>
       </section>
       <section class="panel">
         <div class="panel-title">

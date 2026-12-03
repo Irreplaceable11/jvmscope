@@ -7,16 +7,18 @@ import org.springframework.boot.context.properties.bind.ConstructorBinding;
 import org.springframework.boot.context.properties.bind.DefaultValue;
 
 @ConfigurationProperties("jvmscope")
-record Settings(String app, String token, String adminToken, Map<String, String> apps,
-                Path dataDir, int grpcPort, int queueCapacity, int reportIntervalSec, Hardening hardening) {
+record Settings(String adminToken, Map<String, String> apps,
+                Path dataDir, int grpcPort, int queueCapacity, int reportIntervalSec, Hardening hardening,
+                String adminUsername, String adminPassword) {
     @ConstructorBinding
     Settings {
+        if (apps == null) apps = Map.of();
         if (hardening == null) hardening = Hardening.defaults();
     }
 
-    Settings(String app, String token, String adminToken, Map<String, String> apps, Path dataDir,
+    Settings(String adminToken, Map<String, String> apps, Path dataDir,
              int grpcPort, int queueCapacity, int reportIntervalSec) {
-        this(app, token, adminToken, apps, dataDir, grpcPort, queueCapacity, reportIntervalSec, null);
+        this(adminToken, apps, dataDir, grpcPort, queueCapacity, reportIntervalSec, null, "", "");
     }
 
     record Hardening(String grpcTlsCert, String grpcTlsKey, @DefaultValue("7") int detailRetentionDays,
